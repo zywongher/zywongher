@@ -1,0 +1,26 @@
+# 采集节点参数。改这里即可，不用重新编译。
+#
+# 重要（2026-12-05 实测）：当前采集节点用最朴素的 cv::VideoCapture(index) 打开摄像头，
+# 不强制设 FOURCC/分辨率/控件。实测这颗摄像头（0c45:64ab）强制设 MJPG + 锁控件
+# 反而输出纯白帧，朴素方式才出真实画面。所以 width/height/fourcc/buffers/
+# lock_controls/exposure/gain/brightness 这些参数当前版本已不使用，保留仅为兼容。
+# 真正生效的只有：device（取末尾数字作为索引）、topic、fps（节流）、quality、frame_id。
+
+vision_cam:
+  ros__parameters:
+    device: /dev/video0
+    topic: /image_raw/compressed
+    fps: 20.0           # 节流目标帧率
+    quality: 80          # 推送 JPEG 质量
+    frame_id: camera_optical_frame
+    print_every: 40
+
+    # 以下参数当前版本不使用（保留兼容，改了不影响画面）
+    width: 640
+    height: 480
+    fourcc: MJPG
+    buffers: 4
+    lock_controls: false
+    exposure: 100
+    gain: 63
+    brightness: 128

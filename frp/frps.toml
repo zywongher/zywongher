@@ -1,0 +1,16 @@
+# frp 服务端配置（放在有公网 IP 的云主机上）
+# 用法：frps -c frps.toml
+bindPort = 7000
+
+# 可选：仪表盘（建议设密码，或干脆不开）
+# webServer.addr = "0.0.0.0"
+# webServer.port = 7500
+# webServer.user = "admin"
+# webServer.password = "改成强密码"
+
+# 认证令牌：服务端和客户端必须一致，防止别人乱连你的 frp
+auth.token = "CHANGE_ME_frp_token"
+
+# 日志
+log.level = "info"
+log.maxDays = 3

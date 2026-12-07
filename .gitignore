@@ -1,0 +1,42 @@
+# ROS 2 构建产物
+ros2_ws/build/
+ros2_ws/install/
+ros2_ws/log/
+
+# Python
+__pycache__/
+*.pyc
+venv/
+
+# Node / Tauri
+node_modules/
+tauri-app/dist/
+tauri-app/src-tauri/target/
+
+# 权重与临时文件
+*.pt
+*.onnx
+*.engine
+*.log
+.askpass_tmp
+wire.xml
+
+# 安卓构建产物
+android_app/.gradle/
+android_app/local.properties
+android_app/.idea/
+android_app/app/build/
+android_app/build/
+*.apk
+
+# IDE / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# 本地测试截图/样本
+*.sample.png
+shape_sample.png
+naive*.jpg
+pi_*.jpg

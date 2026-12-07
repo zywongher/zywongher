@@ -1,0 +1,11 @@
+# 依赖装在 venv 里（Python 3.10），不要装到系统 python。
+# torch 先单独装 CPU 版：
+# pip install torch==2.5.1+cpu torchvision==0.20.1+cpu --index-url https://download.pytorch.org/whl/cpu
+# 其余：pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+# numpy 必须 1.x（cv2 / torch 的 C-API 兼容）
+numpy==1.26.4
+opencv-python==4.10.0.84
+ultralytics==8.3.0
+fastapi==0.115.0
+uvicorn==0.30.0
+websockets>=12.0

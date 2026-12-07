@@ -1,0 +1,16 @@
+# frp 客户端配置（放在树莓派上）
+# 用法：frpc -c frpc.toml
+serverAddr = "你的云主机公网IP"      # 例如 8.219.255.21
+serverPort = 7000
+
+# 与服务端一致
+auth.token = "CHANGE_ME_frp_token"
+
+# 只转发一个端口：把云主机的 18000 映射到树莓派的 8000
+# 云主机不存项目代码、不存帧，只做端口转发
+[[proxies]]
+name = "vision"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 8000
+remotePort = 18000       # 手机访问 http://云主机IP:18000

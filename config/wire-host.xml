@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- Fast DDS 配置：主机端。把 UDPv4 锁到有线口 192.168.10.1，同时保留 SHM 供本机回环。
+     用法：cp config/wire-host.xml config/wire.xml，然后
+     export FASTRTPS_DEFAULT_PROFILES_FILE=~/vision_project/config/wire.xml
+     单机测试不要设这个环境变量（或删掉 wire.xml），否则发现可能受限。 -->
+<dds xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+  <profiles>
+    <transport_descriptors>
+      <transport_descriptor>
+        <transport_id>shm_local</transport_id>
+        <type>SHM</type>
+      </transport_descriptor>
+      <transport_descriptor>
+        <transport_id>udp_wire</transport_id>
+        <type>UDPv4</type>
+        <interfaceWhiteList>
+          <address>192.168.10.1</address>
+        </interfaceWhiteList>
+      </transport_descriptor>
+    </transport_descriptors>
+    <participant profile_name="wire_participant" is_default_profile="true">
+      <rtps>
+        <userTransports>
+          <transport_id>shm_local</transport_id>
+          <transport_id>udp_wire</transport_id>
+        </userTransports>
+        <useBuiltinTransports>false</useBuiltinTransports>
+      </rtps>
+    </participant>
+  </profiles>
+</dds>

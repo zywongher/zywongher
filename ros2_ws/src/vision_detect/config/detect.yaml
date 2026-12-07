@@ -1,0 +1,18 @@
+# 检测节点参数。改这里即可，不用重新编译。
+vision_detect:
+  ros__parameters:
+    topic: /image_raw/compressed
+    model: ~/shapes_best.pt    # 电赛C题图形模型(100张训练:circle/triangle/square)
+    imgsz: 320          # 640→320 提速 3 倍；图形目标大，320 够用
+    conf: 0.3           # 图形模型置信度偏低，降到 0.3 减少漏检
+    iou: 0.7
+    classes: []        # 空 = 输出模型全部类别；图形模型本身就是 circle/triangle/square 3 类
+    quality: 80
+    threads: 4         # 虚拟机 4 核，按物理核给
+    port: 8000
+    bind: 0.0.0.0      # 允许局域网其他设备访问
+    token: ""          # 访问令牌；公网frp暴露时填非空值防陌生人，局域网留空即可
+
+# 说明：模型路径写错或权重损坏时，节点自动降级为"纯预览"（画面照常推、无检测框），
+# 不会导致整个服务挂掉。health 接口的 detect 字段显示当前是否启用推理，
+# bad 字段显示累计丢弃的坏帧数。
