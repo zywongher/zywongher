@@ -1,16 +1,16 @@
 # 实时视觉识别系统：USB 摄像头 → ROS 2 → YOLO → WebSocket → 多端查看
 
-一套运行在 Linux/树莓派上的端到端实时视觉识别链路，支持浏览器、安卓手机、桌面端远程查看画面与检测框，并包含 YOLO 模型训练与部署的完整流程。
+一套运行在 Linux/树莓派上的端到端实时视觉识别链路，支持浏览器、安卓手机远程查看画面与检测框，并包含 YOLO 模型训练与部署的完整流程。
 
 ```
-USB 摄像头 → V4L2 采集 → ROS 2 DDS → YOLOv8n 推理 → WebSocket → 浏览器 / Android App / Tauri 桌面端
+USB 摄像头 → V4L2 采集 → ROS 2 DDS → YOLOv8n 推理 → WebSocket → 浏览器 / Android App
 ```
 
 ## 核心特性
 
 - **实时链路**：摄像头 20fps 采集，ROS 2 QoS `BEST_EFFORT + KEEP_LAST(1)` 丢旧保新，端到端延迟约 143ms
 - **YOLO 推理**：YOLOv8n，支持切换模型；模型加载失败自动降级为纯预览（画面照常显示）
-- **多端查看**：浏览器零安装、Android App（原生 Kotlin）、Tauri 桌面端
+- **多端查看**：浏览器零安装、Android App（原生 Kotlin）
 - **鲁棒性**：JPEG 头尾（SOI/EOI）坏帧检测、版本号去重推送、单份共享槽广播
 - **公网访问**：可选 frp 穿透 + token 访问控制，手机 4G 也能看
 - **可训练**：含数据集生成、模型训练、部署验证的完整文档
@@ -29,10 +29,7 @@ USB 摄像头 → V4L2 采集 → ROS 2 DDS → YOLOv8n 推理 → WebSocket →
 ```
 vision_project/
 ├── ros2_ws/           ROS 2 工作空间：三个节点（采集/推理/探针）
-├── scripts/           部署、启动、体检脚本
-├── config/            系统配置模板
 ├── docs/              技术文档（部署手册、训练说明、深度技术总结等）
-├── tauri-app/          Tauri 桌面端
 ├── android_app/        安卓手机 App（Kotlin + OkHttp）
 └── frp/                公网穿透配置模板
 ```
@@ -71,6 +68,8 @@ ros2 run vision_cam cam_node --ros-args --params-file install/vision_cam/share/v
 | `docs/深度技术总结.md` | 通信协议、流量控制、性能分析、底层原理 |
 | `docs/项目成果汇报.md` | 量化成果与技术方法 |
 | `docs/数字识别训练说明.md` | YOLO 训练与模型部署 |
+| `docs/优化升级说明.md` | 降级、坏帧检测、token 等增强项 |
+| `docs/与参考项目对比分析.md` | 与同类开源方案对比 |
 | `frp/README.md` | 公网穿透配置 |
 | `android_app/README.md` | 安卓 App 使用 |
 
