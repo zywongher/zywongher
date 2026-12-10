@@ -1,0 +1,31 @@
+# MPU6050 参数。改这里即可，不用重新编译。
+# 接线（物理引脚号）：VCC->3V3(1)  GND->GND(6)  SDA->GPIO2(3)  SCL->GPIO3(5)
+# AD0->GND 地址0x68；AD0->3V3 地址0x69。启用I2C：raspi-config -> Interface Options -> I2C
+vision_imu:
+  ros__parameters:
+    # ---- I2C 硬件 ----
+    i2c_bus: 1            # 树莓派 1 号 I2C 总线（GPIO2/GPIO3）
+    i2c_addr: 0x68        # AD0 接 GND=0x68，接 3V3=0x69；i2cdetect -y 1 可查
+    gyro_range: 250       # ±250°/s，灵敏度 131 LSB/(°/s)，量程小精度高
+    accel_range: 2        # ±2g，灵敏度 16384 LSB/g
+    dlpf: 1               # 低通滤波带宽 188Hz，滤掉高频振动
+    sample_div: 9         # 采样率 = 1kHz/(1+9) = 100Hz
+
+    # ---- 输出 ----
+    topic: /imu/angles
+    rate: 50.0            # 发布频率 50Hz（视频 8.5fps，角度显示足够流畅）
+    mock: false           # 无硬件调试时改 true，用仿真数据验证卡尔曼与前端
+
+    # ---- 静止校准（上电时保持传感器不动约 2 秒）----
+    calib_samples: 200
+    calib_delay: 0.01
+
+    # ---- 卡尔曼滤波参数（消零漂核心）----
+    q_angle: 0.001        # 角度过程噪声
+    q_bias: 0.003         # 零偏过程噪声：调大=更快跟踪零偏变化
+    r_measure: 0.03       # 加速度计观测噪声：调小=更信加速度计(更跟手但抖)
+
+    # ---- yaw 零漂抑制（MPU6050 无磁力计，只能近似）----
+    still_gyro_th: 1.5    # 三轴角速度都小于此值认为静止 (°/s)
+    still_acc_th: 0.35    # 加速度模长偏离 1g 小于此值认为静止 (m/s²)
+    yaw_decay: 0.5        # 静止时 yaw 向 0 衰减比例/秒

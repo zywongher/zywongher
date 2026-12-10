@@ -3,11 +3,11 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>YOLO 实时检测</title>
+<title>实时视觉检测 · MPU6050 姿态</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { background: #0d1117; color: #e6edf3; font-family: -apple-system, "Segoe UI", Roboto, sans-serif; }
-  .wrap { max-width: 1000px; margin: 0 auto; padding: 16px; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 16px; }
   .bar { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; padding: 10px 14px;
          background: #161b22; border: 1px solid #30363d; border-radius: 8px; margin-bottom: 12px; }
   .bar h1 { font-size: 16px; font-weight: 600; margin-right: auto; }
@@ -16,11 +16,27 @@
   #state { font-size: 13px; padding: 3px 10px; border-radius: 12px; background: #30363d; }
   #state.on { background: #1a7f37; color: #fff; }
   #state.off { background: #8b1a1a; color: #fff; }
+  .main { display: grid; grid-template-columns: minmax(0, 3fr) minmax(250px, 1fr); gap: 12px; }
+  @media (max-width: 860px) { .main { grid-template-columns: 1fr; } }
   .stage { position: relative; width: 100%; aspect-ratio: 4/3; background: #000;
            border: 1px solid #30363d; border-radius: 8px; overflow: hidden; }
   canvas { width: 100%; height: 100%; display: block; }
   .hint { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
           color: #484f58; font-size: 14px; pointer-events: none; }
+  .panel { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 12px; }
+  .panel h2 { font-size: 13px; color: #8b949e; font-weight: 600; margin-bottom: 10px;
+              display: flex; align-items: center; justify-content: space-between; }
+  #imuState { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: #30363d; color: #c9d1d9; }
+  #imuState.on { background: #1a7f37; color: #fff; }
+  #imuState.off { background: #6e2e2e; color: #fff; }
+  #horizon { width: 100%; aspect-ratio: 1; display: block; border-radius: 6px; background: #0d1117; }
+  .angles { margin-top: 10px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .ang { background: #0d1117; border: 1px solid #30363d; border-radius: 6px; padding: 8px 4px; text-align: center; }
+  .ang span { display: block; font-size: 11px; color: #8b949e; }
+  .ang b { font-size: 18px; font-variant-numeric: tabular-nums; }
+  .ang.roll b { color: #ff7b72; } .ang.pitch b { color: #d2a8ff; } .ang.yaw b { color: #79c0ff; }
+  .detail { margin-top: 10px; font-size: 12px; color: #8b949e; line-height: 1.8; }
+  .detail b { color: #c9d1d9; font-variant-numeric: tabular-nums; }
   .ctl { margin-top: 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .ctl input { flex: 1; min-width: 200px; padding: 8px 10px; background: #0d1117; color: #e6edf3;
                border: 1px solid #30363d; border-radius: 6px; font-size: 13px; }
@@ -32,16 +48,32 @@
 <body>
 <div class="wrap">
   <div class="bar">
-    <h1>YOLO 实时检测 <span class="stat">yolov8n · COCO 80</span></h1>
+    <h1>实时视觉检测 <span class="stat">yolov8n · MPU6050</span></h1>
     <span class="stat">渲染 <b id="fps">—</b> fps</span>
     <span class="stat">推理 <b id="infer">—</b> ms</span>
     <span class="stat">延迟 <b id="lat">—</b> ms</span>
     <span class="stat">目标 <b id="targets">—</b></span>
     <span id="state">连接中</span>
   </div>
-  <div class="stage">
-    <canvas id="cv" width="640" height="480"></canvas>
-    <div class="hint" id="hint">等待视频流…</div>
+  <div class="main">
+    <div class="stage">
+      <canvas id="cv" width="640" height="480"></canvas>
+      <div class="hint" id="hint">等待视频流…</div>
+    </div>
+    <div class="panel">
+      <h2>MPU6050 姿态 <span id="imuState" class="off">未连接</span></h2>
+      <canvas id="horizon" width="240" height="240"></canvas>
+      <div class="angles">
+        <div class="ang roll"><span>横滚 ROLL</span><b id="roll">—</b></div>
+        <div class="ang pitch"><span>俯仰 PITCH</span><b id="pitch">—</b></div>
+        <div class="ang yaw"><span>航向 YAW</span><b id="yaw">—</b></div>
+      </div>
+      <div class="detail">
+        角速度 gx/gy/gz：<b id="gyro">—</b> °/s<br>
+        卡尔曼零偏估计：<b id="bias">—</b> °/s<br>
+        温度：<b id="temp">—</b> °C ｜ 状态：<b id="still">—</b>
+      </div>
+    </div>
   </div>
   <div class="ctl">
     <input id="url" type="text" value="" placeholder="ws://<主机IP>:8000/ws（留空自动用当前主机）">
@@ -52,30 +84,76 @@
 <script>
 const cv = document.getElementById('cv');
 const ctx = cv.getContext('2d');
-const elFps = document.getElementById('fps');
-const elInfer = document.getElementById('infer');
-const elLat = document.getElementById('lat');
-const elTargets = document.getElementById('targets');
-const elState = document.getElementById('state');
-const elHint = document.getElementById('hint');
-const elUrl = document.getElementById('url');
+const hz = document.getElementById('horizon');
+const hctx = hz.getContext('2d');
+const $ = id => document.getElementById(id);
 let ws = null, renderFps = 0, frames = 0, lastFpsT = performance.now();
 const COLORS = ['#f85','#5af','#5f8','#fa5','#a5f','#ff5','#5ff','#f5a'];
+let latestImu = null;
 
 function defaultUrl() {
-  if (location.protocol === 'file:') return 'ws://<VM_IP>:8000/ws';
+  if (location.protocol === 'file:') return 'ws://<设备IP>:8000/ws';
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   return proto + '//' + location.host + '/ws';
 }
-elUrl.value = defaultUrl();
+$('url').value = defaultUrl();
 
 function setState(txt, on) {
-  elState.textContent = txt;
-  elState.className = on ? 'on' : 'off';
+  $('state').textContent = txt;
+  $('state').className = on ? 'on' : 'off';
+}
+
+// 姿态仪：地平线随 roll 旋转、随 pitch 上下移动（背景天空/地面）
+function drawHorizon(im) {
+  const W = hz.width, H = hz.height, cx = W/2, cy = H/2;
+  hctx.clearRect(0,0,W,H);
+  hctx.save();
+  hctx.beginPath(); hctx.rect(0,0,W,H); hctx.clip();
+  hctx.translate(cx, cy);
+  hctx.rotate(-im.roll * Math.PI / 180);
+  const shift = Math.max(-H, Math.min(H, im.pitch * 2.2));
+  hctx.fillStyle = '#1f6feb'; hctx.fillRect(-W, -H*2 + shift, W*2, H*2);      // 天空
+  hctx.fillStyle = '#7a4a22'; hctx.fillRect(-W, shift, W*2, H*2);             // 地面
+  hctx.strokeStyle = '#e6edf3'; hctx.lineWidth = 2;
+  hctx.beginPath(); hctx.moveTo(-W, shift); hctx.lineTo(W, shift); hctx.stroke();
+  // 俯仰刻度线
+  hctx.strokeStyle = 'rgba(230,237,243,.55)'; hctx.lineWidth = 1;
+  for (let a = 10; a <= 60; a += 10) {
+    const y1 = shift + a*2.2, y2 = shift - a*2.2;
+    hctx.beginPath(); hctx.moveTo(-24, y1); hctx.lineTo(24, y1); hctx.stroke();
+    hctx.beginPath(); hctx.moveTo(-24, y2); hctx.lineTo(24, y2); hctx.stroke();
+  }
+  hctx.restore();
+  // 固定飞机标记
+  hctx.strokeStyle = '#f0883e'; hctx.lineWidth = 3;
+  hctx.beginPath(); hctx.moveTo(cx-38, cy); hctx.lineTo(cx-12, cy); hctx.stroke();
+  hctx.beginPath(); hctx.moveTo(cx+12, cy); hctx.lineTo(cx+38, cy); hctx.stroke();
+  hctx.beginPath(); hctx.moveTo(cx, cy-8); hctx.lineTo(cx, cy+8); hctx.stroke();
+  // 外圈
+  hctx.strokeStyle = '#30363d'; hctx.lineWidth = 2;
+  hctx.beginPath(); hctx.arc(cx, cy, W/2-2, 0, Math.PI*2); hctx.stroke();
+}
+
+function updateImu(im) {
+  if (!im || !im.valid) {
+    $('imuState').textContent = '未连接';
+    $('imuState').className = 'off';
+    return;
+  }
+  latestImu = im;
+  $('imuState').textContent = im.still ? '静止·已消零漂' : '运动中';
+  $('imuState').className = 'on';
+  $('roll').textContent = im.roll.toFixed(1) + '°';
+  $('pitch').textContent = im.pitch.toFixed(1) + '°';
+  $('yaw').textContent = im.yaw.toFixed(1) + '°';
+  $('gyro').textContent = im.gx.toFixed(1)+' / '+im.gy.toFixed(1)+' / '+im.gz.toFixed(1);
+  $('bias').textContent = im.bias_x.toFixed(2)+' / '+im.bias_y.toFixed(2);
+  $('temp').textContent = im.temp.toFixed(1);
+  $('still').textContent = im.still ? '静止（yaw 回收中）' : '运动';
+  drawHorizon(im);
 }
 
 function drawFrame(buf) {
-  // buf: [4B uint32 LE 头长][JSON][JPEG]
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   const n = dv.getUint32(0, true);
   let header;
@@ -94,8 +172,7 @@ function drawFrame(buf) {
     ctx.drawImage(img, 0, 0);
     URL.revokeObjectURL(url);
 
-    // 画矢量框（同一帧数据，框不可能错位）
-    header.dets.forEach((d, i) => {
+    header.dets.forEach((d) => {
       const color = COLORS[d.cls % COLORS.length];
       ctx.strokeStyle = color; ctx.lineWidth = 2;
       ctx.strokeRect(d.x1, d.y1, d.x2 - d.x1, d.y2 - d.y1);
@@ -109,11 +186,12 @@ function drawFrame(buf) {
       ctx.fillText(label, d.x1 + 3, ty - 2);
     });
 
-    elFps.textContent = header.fps;
-    elInfer.textContent = header.infer_ms;
-    elLat.textContent = header.lat_ms;
-    elTargets.textContent = header.dets.length;
-    elHint.style.display = 'none';
+    $('fps').textContent = header.fps;
+    $('infer').textContent = header.infer_ms;
+    $('lat').textContent = header.lat_ms;
+    $('targets').textContent = header.dets.length;
+    if (header.imu !== undefined) updateImu(header.imu);
+    $('hint').style.display = 'none';
     frames++;
     const now = performance.now();
     if (now - lastFpsT >= 1000) {
@@ -126,7 +204,7 @@ function drawFrame(buf) {
 
 function connect() {
   if (ws) { ws.close(); ws = null; }
-  const url = elUrl.value.trim() || defaultUrl();
+  const url = $('url').value.trim() || defaultUrl();
   setState('连接中', false);
   try {
     ws = new WebSocket(url);
@@ -137,7 +215,7 @@ function connect() {
     ws.onerror = () => setState('连接失败', false);
   } catch (e) { setState('地址错误', false); }
 }
-document.getElementById('conn').onclick = connect;
+$('conn').onclick = connect;
 connect();
 </script>
 </body>

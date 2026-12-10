@@ -39,6 +39,7 @@ from rclpy.node import Node
 from rclpy.parameter import Parameter
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CompressedImage
+from std_msgs.msg import Float32MultiArray
 
 
 def find_web_dir():
@@ -71,6 +72,13 @@ class FrameSource(Node):
         )
         self.sub = self.create_subscription(
             CompressedImage, self.topic, self._on_img, qos)
+
+        # MPU6050 IMU：订阅姿态角（同样 BEST_EFFORT + depth 1）。
+        # IMU 节点不在线时 imu 保持 None，前端显示"陀螺仪未连接"，不影响视频。
+        self.imu_topic = gp('imu_topic', '/imu/angles').value
+        self.imu = None
+        self.imu_sub = self.create_subscription(
+            Float32MultiArray, self.imu_topic, self._on_imu, qos)
 
         # 推理可选降级：模型加载失败不让整个服务挂掉，画面照常推。
         # 先把 TORCH 线程设好（必须在加载模型前），再尝试加载权重。
@@ -121,6 +129,20 @@ class FrameSource(Node):
         # 模型不存在不再直接退出：交给 __init__ 的加载逻辑降级为纯预览。
         if not os.path.isfile(self.model_path):
             self.get_logger().warn(f'模型文件不存在：{self.model_path}（将尝试纯预览）')
+
+    def _on_imu(self, msg):
+        """IMU 角度回调：数组下标与 vision_imu/imu_node.py 的 ANGLE_IDX 对齐。"""
+        if len(msg.data) < 15:
+            return
+        d = msg.data
+        self.imu = {
+            'roll': round(d[0], 2), 'pitch': round(d[1], 2), 'yaw': round(d[2], 2),
+            'gx': round(d[3], 2), 'gy': round(d[4], 2), 'gz': round(d[5], 2),
+            'temp': round(d[9], 1),
+            'bias_x': round(d[10], 3), 'bias_y': round(d[11], 3),
+            'still': bool(d[12] > 0.5),
+            'valid': bool(d[14] > 0.5),
+        }
 
     def _on_img(self, msg):
         # 回调里只解码并覆盖 —— 绝不在这里跑推理，否则 executor 被占住就积压。
@@ -201,6 +223,7 @@ class FrameSource(Node):
             'lat_ms': round((time.time() - stamp) * 1000.0, 1),
             'n': self.n_recv,
             'bad': self.bad_frames,          # 坏帧累计，便于排查链路带宽
+            'imu': self.imu,                 # MPU6050 姿态角（None=未连接）
         }
         return buf.tobytes(), header
 
@@ -264,6 +287,7 @@ async def health():
         'targets': len(h.get('dets', [])),
         'detect': h.get('detect', False),   # 是否启用推理
         'bad': h.get('bad', 0),             # 坏帧累计
+        'imu': h.get('imu'),                # MPU6050 姿态角（None=未连接）
     }
 
 

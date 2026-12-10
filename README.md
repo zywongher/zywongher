@@ -14,6 +14,7 @@ USB 摄像头 --USB/UVC--> 采集节点 --ROS 2 DDS--> 推理节点 --WebSocket/
 - **多端查看**：浏览器零安装、原生 Kotlin 安卓 App，共用同一地址
 - **鲁棒性**：JPEG 头尾（SOI/EOI）坏帧检测、版本号去重推送、单份共享槽广播
 - **公网访问**：可选 frp 穿透 + token 访问控制，手机 4G 也能看
+- **MPU6050 姿态**：I2C 读陀螺仪 + 加速度计，卡尔曼滤波在线消零漂，监控页面实时显示 roll/pitch/yaw 与姿态仪
 - **可训练**：数据集生成、模型训练、部署验证全流程
 
 ## 性能指标（实测，树莓派 4B / Ubuntu 24.04 / ROS 2 Jazzy）
@@ -31,7 +32,11 @@ USB 摄像头 --USB/UVC--> 采集节点 --ROS 2 DDS--> 推理节点 --WebSocket/
 
 ```
 vision_project/
-├── ros2_ws/           ROS 2 工作空间：三个节点（采集 / 推理 / 链路探针）
+├── ros2_ws/           ROS 2 工作空间：四个节点
+│   ├── vision_cam/     C++ 摄像头采集
+│   ├── vision_detect/  Python YOLO 推理 + Web 服务 + 前端页面
+│   ├── vision_probe/   C++ 链路探针
+│   └── vision_imu/     Python MPU6050 采集 + 卡尔曼消零漂
 ├── android_app/       安卓手机 App（Kotlin + OkHttp）
 └── frp/               公网穿透配置模板
 ```
@@ -50,7 +55,7 @@ Ubuntu 22.04 + ROS 2 Humble 或 Ubuntu 24.04 + ROS 2 Jazzy，Python 3.10/3.12，
 cd ros2_ws
 source /opt/ros/<你的ROS版本>/setup.bash
 colcon build --packages-select vision_cam vision_probe --cmake-args -DCMAKE_BUILD_TYPE=Release
-colcon build --packages-select vision_detect --symlink-install
+colcon build --packages-select vision_detect vision_imu --symlink-install
 source install/setup.bash
 
 # 终端 A：采集
@@ -58,13 +63,70 @@ ros2 run vision_cam cam_node --ros-args --params-file install/vision_cam/share/v
 # 终端 B：推理 + Web 服务
 <venv>/bin/python3 install/vision_detect/lib/vision_detect/detect_node \
   --ros-args --params-file install/vision_detect/share/vision_detect/config/detect.yaml
+# 终端 C（可选）：MPU6050 姿态，无陀螺仪可不启动，画面照常
+pip install smbus2   # 系统 python 装一次
+ros2 run vision_imu imu_node --ros-args --params-file install/vision_imu/share/vision_imu/config/imu.yaml
 ```
 
 浏览器打开 `http://<设备IP>:8000`；健康检查 `curl http://<设备IP>:8000/health`。
 
 **摄像头关键坑**：必须用最朴素的方式打开 `cv::VideoCapture(0)`，不指定后端、不设 FOURCC / 分辨率 / 控件。本项目摄像头（`0c45:64ab`）实测强制设置 MJPG + 控件会得到纯白帧（mean=253, std=2.4），朴素打开才是真实画面（mean≈148, std≈52）。`cam.yaml` 里的分辨率 / fourcc / 控件参数已标注"不使用"，换摄像头时也不要打开。运行用户需加入 `video` 组才能访问 `/dev/video*`。
 
-### 3. 安卓 App
+### 3. MPU6050 陀螺仪（可选）
+
+#### 3.1 GPIO 接线（树莓派 40pin，物理引脚号）
+
+| MPU6050 | 树莓派 | 物理引脚 | 说明 |
+|---|---|---|---|
+| VCC | 3V3 | 1 | **必须 3.3V，严禁接 5V** |
+| GND | GND | 6 | 共地 |
+| SDA | GPIO2 (I2C1 SDA) | 3 | 数据线 |
+| SCL | GPIO3 (I2C1 SCL) | 5 | 时钟线 |
+| AD0 | GND 或 3V3 | 6 / 1 | 接 GND 地址 `0x68`，接 3V3 地址 `0x69` |
+| INT | 可不接；可接 GPIO17 | 11 | 本节点用定时轮询，不依赖中断脚 |
+
+> 引脚号是**物理位置编号**（1~40），不是 BCM GPIO 编号。I2C 只有 GPIO2/GPIO3 这一组硬件脚，不要接到别的口。
+
+启用 I2C 并验证：
+
+```bash
+sudo raspi-config          # Interface Options -> I2C -> Yes（或 /boot/firmware/config.txt 加 dtparam=i2c_arm=on）
+sudo reboot
+i2cdetect -y 1             # 应看到 0x68（AD0 接 3V3 则为 0x69）；apt install i2c-tools
+pip install smbus2         # 驱动依赖
+```
+
+把 `imu.yaml` 的 `i2c_addr` 按 `i2cdetect` 结果改成 `0x68`/`0x69`。**上电校准约 2 秒，期间保持传感器不动**（节点启动时会打印静止零偏）。无硬件调试可把 `mock: true`，用带零漂的仿真数据验证链路。
+
+#### 3.2 angles 话题
+
+节点以 50Hz 发布 `/imu/angles`（`std_msgs/Float32MultiArray`，QoS `BEST_EFFORT + depth 1`），`data` 数组下标：
+
+```
+[0]roll [1]pitch [2]yaw (°)  [3]gx [4]gy [5]gz (°/s)
+[6]ax [7]ay [8]az (m/s²)  [9]temp (°)  [10]bias_x [11]bias_y (°/s)
+[12]still(0/1)  [13]stamp(unix s)  [14]valid(0/1)
+```
+
+`detect_node` 订阅该话题，把角度写进每帧 WebSocket 头部的 `imu` 字段；前端解析后显示数值与姿态仪。IMU 节点不在线时 `imu=null`，画面与检测完全不受影响。重新校准（保持静止）可调用服务：
+
+```bash
+ros2 service call /vision_imu/recalibrate std_srvs/srv/Empty
+```
+
+#### 3.3 卡尔曼滤波消零漂原理
+
+陀螺仪积分角度**短期平滑但有零漂**（零偏积分会随时间无限累加）；加速度计由重力方向算角度**长期无漂但抖动大**（振动、运动加速度干扰）。卡尔曼滤波把两者融合：
+
+- **预测**：`angle += (gyro - bias) × dt`，bias 作为状态量随时间随机游走；
+- **观测**：`z = atan2(ay, az)`（roll）、`atan2(-ax, √(ay²+az²))`（pitch）；
+- **更新**：卡尔曼增益自动决定这一帧更信谁——陀螺稳定时信陀螺，加速度计变化明显时用观测把 bias 拉回来。
+
+上电先静止采样求陀螺零偏（硬件校准），运行中卡尔曼在线估计残余零偏（软件校准）。自检实测：陀螺零漂 3°/s，6 秒内 bias 估计收敛到 2.87，静止角稳定在 0.14°。
+
+**yaw 的限制（如实说明）**：MPU6050 没有磁力计，重力方向给不出航向参考，因此 yaw 只能靠陀螺积分，无法彻底消除零漂。本项目在"三轴角速度接近 0 且加速度接近 1g"判定为静止时，让 yaw 缓慢向 0 衰减（`yaw_decay`）来抑制漂移。要绝对航向需加磁力计（如 MPU9250/QMC5883L）做九轴融合。
+
+### 4. 安卓 App
 
 用 Android Studio 打开 `android_app/`，地址栏填 `<设备IP>:8000`（局域网），令牌留空，先点「测试」再点「连接」。也可用 GitHub Actions 自动构建 APK：推送后进入仓库 Actions 页，`Build VisionMonitor APK` 跑完在 Artifacts 下载 `VisionMonitor-debug`。App 要求 Android 7.0+（API 24），依赖 OkHttp 4.12，需 API 35 SDK 与 JDK 17。
 
@@ -85,7 +147,7 @@ ros2 run vision_cam cam_node --ros-args --params-file install/vision_cam/share/v
 [4 字节 uint32 小端 = JSON 头长度 N][N 字节 UTF-8 JSON][JPEG 图像字节]
 ```
 
-JSON 头：`{"w":640,"h":480,"dets":[{"x1":..,"y1":..,"x2":..,"y2":..,"cls":2,"name":"square","conf":0.51}],"fps":8.5,"infer_ms":112,"lat_ms":143,"n":146,"detect":true,"bad":0}`
+JSON 头：`{"w":640,"h":480,"dets":[{"x1":..,"y1":..,"x2":..,"y2":..,"cls":2,"name":"square","conf":0.51}],"fps":8.5,"infer_ms":112,"lat_ms":143,"n":146,"detect":true,"bad":0,"imu":{"roll":3.2,"pitch":-1.5,"yaw":12.0,"gx":0.1,"gy":-0.2,"gz":0.4,"temp":36.7,"bias_x":0.02,"bias_y":-0.01,"still":true,"valid":true}}`（`imu` 为 MPU6050 姿态，`null` 表示未连接）
 
 服务端发原图 + 矢量框，而不是把框画进图里：框只有几十字节，画进像素要重新压缩、损失画质；前端 Canvas 画框清晰可缩放、可交互。
 
