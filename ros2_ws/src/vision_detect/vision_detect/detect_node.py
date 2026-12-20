@@ -75,7 +75,7 @@ class FrameSource(Node):
 
         # MPU6050 IMU：订阅姿态角（同样 BEST_EFFORT + depth 1）。
         # IMU 节点不在线时 imu 保持 None，前端显示"陀螺仪未连接"，不影响视频。
-        self.imu_topic = gp('imu_topic', '/imu/angles').value
+        self.imu_topic = self.declare_parameter('imu_topic', '/imu/angles').value
         self.imu = None
         self.imu_sub = self.create_subscription(
             Float32MultiArray, self.imu_topic, self._on_imu, qos)

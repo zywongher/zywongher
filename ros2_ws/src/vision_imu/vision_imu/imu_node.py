@@ -77,7 +77,8 @@ class ImuNode(Node):
             self.get_logger().info(
                 'MPU6050 就绪 | bus=%d addr=0x%02x | 静止零偏(°/s)=[%.2f, %.2f, %.2f] | mock=%s'
                 % (bus, addr, bias[0] / self.imu.gyro_sens,
-                   bias[1] / self.imu.gyro_sens, bias[2] / self.imu.gyro_sens))
+                   bias[1] / self.imu.gyro_sens, bias[2] / self.imu.gyro_sens,
+                   self.mock))
         except Exception as e:
             # 硬件不在线不退出：仍发布 valid=0 的心跳，前端能显示"IMU 未连接"
             self.get_logger().warn('MPU6050 初始化失败，IMU 不可用（不影响视频链路）：%s' % e)
