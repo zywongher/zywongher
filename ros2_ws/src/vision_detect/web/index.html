@@ -100,18 +100,19 @@ const ctx = cv.getContext('2d');
 const gz = document.getElementById('gyro3d');
 const gctx = gz.getContext('2d');
 const $ = id => document.getElementById(id);
-let ws = null, frames = 0, lastFpsT = performance.now();
+let ws = null, wsImu = null, frames = 0, lastFpsT = performance.now();
 const COLORS = ['#f85','#5af','#5f8','#fa5','#a5f','#ff5','#5ff','#f5a'];
 
-let latestImu = null;
+let latestImu = null, imuHz = 0, imuCount = 0, imuT = performance.now();
 let cur = { roll: 0, pitch: 0, yaw: 0 };   // 插值后的平滑角度
 let spin = 0;                               // 陀螺转子自转相位
 
-function defaultUrl() {
-  if (location.protocol === 'file:') return 'ws://<设备IP>:8000/ws';
+function baseUrl() {
+  if (location.protocol === 'file:') return 'ws://<设备IP>:8000';
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return proto + '//' + location.host + '/ws';
+  return proto + '//' + location.host;
 }
+function defaultUrl() { return baseUrl() + '/ws'; }
 $('url').value = defaultUrl();
 
 function setState(txt, on) {
@@ -216,14 +217,14 @@ function drawGyro() {
   gctx.fillStyle = '#79c0ff'; gctx.fillText('YAW ' + cur.yaw.toFixed(1) + '°', 8, 44);
 }
 
-// 动画循环：数据 8Hz → 插值平滑到 60fps
+// 动画循环：IMU 数据 50Hz，插值系数调大让陀螺仪紧跟真实姿态
 function animate() {
   if (latestImu && latestImu.valid) {
-    cur.roll  = lerpAngle(cur.roll,  latestImu.roll,  0.18);
-    cur.pitch = lerpAngle(cur.pitch, latestImu.pitch, 0.18);
-    cur.yaw   = lerpAngle(cur.yaw,   latestImu.yaw,   0.18);
+    cur.roll  = lerpAngle(cur.roll,  latestImu.roll,  0.55);
+    cur.pitch = lerpAngle(cur.pitch, latestImu.pitch, 0.55);
+    cur.yaw   = lerpAngle(cur.yaw,   latestImu.yaw,   0.55);
   }
-  spin += 0.045;
+  spin += 0.05;
   drawGyro();
   requestAnimationFrame(animate);
 }
@@ -236,7 +237,10 @@ function updateImu(im) {
     return;
   }
   latestImu = im;
-  $('imuState').textContent = im.still ? '静止·已消零漂' : '运动中';
+  imuCount++;
+  const now = performance.now();
+  if (now - imuT >= 1000) { imuHz = imuCount * 1000 / (now - imuT); imuCount = 0; imuT = now; }
+  $('imuState').textContent = (im.still ? '静止·已消零漂' : '运动中') + ' · ' + imuHz.toFixed(0) + 'Hz';
   $('imuState').className = 'on';
   const rs = im.roll.toFixed(1)+'°', ps = im.pitch.toFixed(1)+'°', ys = im.yaw.toFixed(1)+'°';
   $('roll').textContent = rs; $('pitch').textContent = ps; $('yaw').textContent = ys;
@@ -284,7 +288,10 @@ function drawFrame(buf) {
     $('infer').textContent = header.infer_ms;
     $('lat').textContent = header.lat_ms;
     $('targets').textContent = header.dets.length;
-    if (header.imu !== undefined) updateImu(header.imu);
+    // IMU 走独立 /ws/imu 通道；这里只在 IMU 通道未连接时用帧头快照兜底
+    if (!wsImu || wsImu.readyState !== WebSocket.OPEN) {
+      if (header.imu !== undefined) updateImu(header.imu);
+    }
     $('hint').style.display = 'none';
     frames++;
     const now = performance.now();
@@ -294,6 +301,21 @@ function drawFrame(buf) {
     }
   };
   img.src = url;
+}
+
+function connectImu() {
+  if (wsImu) { wsImu.close(); wsImu = null; }
+  const raw = $('url').value.trim() || defaultUrl();
+  // 把 .../ws 换成 .../ws/imu，保留 query token
+  let imuUrl = raw.replace(/\/ws(\?|$)/, '/ws/imu$1');
+  if (imuUrl === raw) imuUrl = baseUrl() + '/ws/imu';
+  try {
+    wsImu = new WebSocket(imuUrl);
+    wsImu.onmessage = (e) => {
+      try { updateImu(JSON.parse(e.data)); } catch (err) {}
+    };
+    wsImu.onclose = () => setTimeout(connectImu, 2000);
+  } catch (e) {}
 }
 
 function connect() {
@@ -308,6 +330,7 @@ function connect() {
     ws.onclose = () => { setState('已断开', false); setTimeout(connect, 2000); };
     ws.onerror = () => setState('连接失败', false);
   } catch (e) { setState('地址错误', false); }
+  connectImu();   // 角度独立通道，50Hz，与图像解耦
 }
 $('conn').onclick = connect;
 connect();

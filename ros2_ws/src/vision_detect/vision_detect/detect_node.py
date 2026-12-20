@@ -1,22 +1,17 @@
 #!/usr/bin/env python3
-"""主机端检测节点：订阅压缩图 -> YOLOv8 推理 -> HTTP/WebSocket 推流。
+"""主机端检测节点：订阅压缩图 + IMU -> HTTP/WebSocket 推流。
 
-架构：Pi --ROS2/DDS--> [本进程] --WebSocket--> 浏览器 / Tauri / 手机
-进程内三条线：
-1. rclpy 节点：订阅 /image_raw/compressed（BEST_EFFORT + depth 1）
-2. worker 线程：spin_once 取最新帧 -> 推理 -> 更新共享槽
-3. uvicorn 主线程：每个 WebSocket 客户端轮询版本号，有新版就推
+三线程解耦（关键：图像流畅度不再被推理拖慢，角度实时性不再被图像拖慢）：
+  1. spin 线程   ：spin_once 只做回调（图像解码 + IMU 写共享槽），绝不推理
+  2. preview 线程：取最新帧直接 JPEG 编码推流（~20fps，不等推理），帧头带检测框缓存
+  3. infer 线程  ：独立对最新帧推理（~7fps），结果写回检测框缓存
+  IMU 另开 /ws/imu 通道以 50Hz 直接推送角度——与图像/推理帧率完全无关。
 
-推理只做一次：单 worker 更新共享槽 + 所有客户端读同一份 + 版本号变更才推送。
-N 个客户端只增加网络发送开销，不是 N 倍 CPU。
+WebSocket 通道：
+  /ws      -> 图像帧 [4B 头长][JSON][JPEG]，JSON 含 dets + imu 快照（兼容旧客户端）
+  /ws/imu  -> 纯 JSON 姿态角，50Hz 高频，前端陀螺仪/数值走这条
 
-消息格式（二进制，一帧一条）：
-  [4 字节 uint32 小端 = 头长 N][N 字节 UTF-8 JSON][JPEG 字节]
-  header: {"w","h","dets":[{"x1","y1","x2","y2","cls","name","conf"}],
-           "fps","infer_ms","lat_ms","n"}
-发原图 + 矢量框坐标，前端 canvas 画框，框和画面物理上不可能错位。
-
-运行：必须用带 torch 的 venv python（scripts/host/start_detect.sh 已封装）：
+运行：
   ~/venv/bin/python3 install/vision_detect/lib/vision_detect/detect_node \
       --ros-args --params-file .../detect.yaml
 浏览器打开 http://<主机IP>:8000
@@ -58,7 +53,7 @@ def find_web_dir():
 
 
 class FrameSource(Node):
-    """订阅压缩图像，只保留最新一帧；推理放在 worker 线程里做。"""
+    """订阅压缩图像 + IMU，只维护最新共享状态；不在这里跑推理。"""
 
     def __init__(self):
         super().__init__('vision_detect')
@@ -74,14 +69,12 @@ class FrameSource(Node):
             CompressedImage, self.topic, self._on_img, qos)
 
         # MPU6050 IMU：订阅姿态角（同样 BEST_EFFORT + depth 1）。
-        # IMU 节点不在线时 imu 保持 None，前端显示"陀螺仪未连接"，不影响视频。
         self.imu_topic = self.declare_parameter('imu_topic', '/imu/angles').value
         self.imu = None
         self.imu_sub = self.create_subscription(
             Float32MultiArray, self.imu_topic, self._on_imu, qos)
 
         # 推理可选降级：模型加载失败不让整个服务挂掉，画面照常推。
-        # 先把 TORCH 线程设好（必须在加载模型前），再尝试加载权重。
         self.model = None
         self.detect_enabled = False
         try:
@@ -94,21 +87,27 @@ class FrameSource(Node):
                 f'✓ 模型已加载 {self.model_path} | imgsz {self.imgsz} | '
                 f'conf {self.conf} | classes {self.classes or "全部"}')
         except Exception as e:
-            # 降级为纯预览：没模型也能看画面，只是没有框。
             self.get_logger().warn(
                 f'⚠ 模型加载失败，降级为纯预览（画面正常，无检测框）：{e}')
             self.get_logger().warn(
                 '  若要恢复检测，检查 detect.yaml 的 model 路径是否正确。')
 
-        self.get_logger().info(f'订阅 {self.topic} -> WebSocket :{self.port}')
-        self.bad_frames = 0     # 坏帧计数（JPEG 头尾校验失败）
+        self.get_logger().info(
+            f'订阅 {self.topic} | 图像 /ws + 角度 /ws/imu :{self.port}')
+        self.bad_frames = 0
 
+        # 共享状态（多线程读写，简单赋值在 CPython GIL 下原子）
         self.frame = None
         self.stamp = 0.0
+        self.frame_ver = 0          # 图像帧版本号：推理线程据此判断是否处理新帧
+        self.dets = []              # 检测框缓存（推理线程写，preview 线程读）
+        self.infer_ms = 0.0
+        self._infer_ver = -1
         self.n_recv = 0
-        self.n_proc = 0
-        self.fps = 0.0
-        self._t_last = time.monotonic()
+        self.n_stream = 0
+        # 注意：stream_fps 由 _declare_params 设为配置值，这里不要覆盖，
+        # 否则 preview_loop 的 interval 会算成 1/1=1 秒导致推流只有 1fps
+        self._t_stream = time.monotonic()
 
     def _declare_params(self):
         gp = self.declare_parameter
@@ -121,17 +120,15 @@ class FrameSource(Node):
         self.threads = int(gp('threads', 4).value)
         self.port = int(gp('port', 8000).value)
         self.bind = gp('bind', '0.0.0.0').value
-        # 访问令牌：公网暴露时防止陌生人观看。空字符串=不校验（仅局域网用）。
+        self.stream_fps = int(gp('stream_fps', 30).value)  # 推流节流上限
         self.token = gp('token', '').value or ''
-        # 空数组表示不限类别
         classes = gp('classes', Parameter.Type.INTEGER_ARRAY).value
         self.classes = [int(c) for c in classes] if classes else None
-        # 模型不存在不再直接退出：交给 __init__ 的加载逻辑降级为纯预览。
         if not os.path.isfile(self.model_path):
             self.get_logger().warn(f'模型文件不存在：{self.model_path}（将尝试纯预览）')
 
     def _on_imu(self, msg):
-        """IMU 角度回调：数组下标与 vision_imu/imu_node.py 的 ANGLE_IDX 对齐。"""
+        """IMU 角度回调（50Hz）：写共享槽，并立即推给 /ws/imu 客户端。"""
         if len(msg.data) < 15:
             return
         d = msg.data
@@ -143,12 +140,12 @@ class FrameSource(Node):
             'still': bool(d[12] > 0.5),
             'valid': bool(d[14] > 0.5),
         }
+        imu_hub.put(self.imu)   # 独立通道，立即更新，不等图像
 
     def _on_img(self, msg):
-        # 回调里只解码并覆盖 —— 绝不在这里跑推理，否则 executor 被占住就积压。
+        """图像回调：只解码并覆盖最新帧，绝不在这里跑推理。"""
         raw = bytes(msg.data)
-        # 坏帧检测（接收端第二道防线）：SOI=FFD8 开头，EOI=FFD9 结尾。
-        # 传输层若拿到半截帧，头尾校验挡掉，避免解码出撕裂画面。
+        # 坏帧检测：SOI=FFD8 开头，EOI=FFD9 结尾
         if (len(raw) < 2 or raw[0] != 0xFF or raw[1] != 0xD8
                 or raw[-2] != 0xFF or raw[-1] != 0xD9):
             self.bad_frames += 1
@@ -163,73 +160,78 @@ class FrameSource(Node):
             return
         self.frame = img
         self.stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        self.frame_ver += 1
         self.n_recv += 1
 
-    def process(self):
-        """取最新帧推理一次。返回 (jpeg_bytes, header_dict) 或 None。"""
+    def process_preview(self):
+        """取最新帧直接编码推流（不推理）——图像帧率 = 采集帧率，与推理无关。"""
         img = self.frame
         if img is None:
             return None
         stamp = self.stamp
-        self.frame = None  # 取走即清空，处理期间来的新帧直接覆盖
-
-        # 推理可选：无模型时 dets 为空，画面照常推，前端提示"未启用检测"。
-        dets = []
-        infer_ms = 0.0
-        if self.detect_enabled and self.model is not None:
-            try:
-                t0 = time.perf_counter()
-                res = self.model.predict(
-                    img, imgsz=self.imgsz, conf=self.conf, iou=self.iou,
-                    classes=self.classes, verbose=False)
-                infer_ms = (time.perf_counter() - t0) * 1000.0
-
-                r = res[0]
-                for b in r.boxes:
-                    x1, y1, x2, y2 = (float(v) for v in b.xyxy[0].tolist())
-                    cid = int(b.cls[0])
-                    dets.append({
-                        'x1': round(x1, 1), 'y1': round(y1, 1),
-                        'x2': round(x2, 1), 'y2': round(y2, 1),
-                        'cls': cid, 'name': r.names[cid],
-                        'conf': round(float(b.conf[0]), 3),
-                    })
-            except Exception as e:
-                # 运行中模型出错也不能让整条链路挂掉，降级为纯预览。
-                self.detect_enabled = False
-                self.get_logger().warn(f'推理出错，降级为纯预览：{e}')
-
-        # 发原图，框交给前端画：矢量清晰、可交互、不必服务端改像素。
         ok, buf = cv2.imencode(
             '.jpg', img, [int(cv2.IMWRITE_JPEG_QUALITY), self.quality])
         if not ok:
             return None
 
-        self.n_proc += 1
+        self.n_stream += 1
         now = time.monotonic()
-        dt = now - self._t_last
+        dt = now - self._t_stream
         if dt >= 1.0:
-            self.fps = self.n_proc / dt
-            self.n_proc = 0
-            self._t_last = now
+            self.stream_fps = self.n_stream / dt
+            self.n_stream = 0
+            self._t_stream = now
 
         header = {
             'w': int(img.shape[1]),
             'h': int(img.shape[0]),
-            'dets': dets,
-            'detect': self.detect_enabled,   # 前端据此提示是否启用检测
-            'fps': round(self.fps, 1),
-            'infer_ms': round(infer_ms, 1),
+            'dets': self.dets,               # 推理线程的最新缓存（框滞后但画面流畅）
+            'detect': self.detect_enabled,
+            'fps': round(self.stream_fps, 1),
+            'infer_ms': round(self.infer_ms, 1),
             'lat_ms': round((time.time() - stamp) * 1000.0, 1),
             'n': self.n_recv,
-            'bad': self.bad_frames,          # 坏帧累计，便于排查链路带宽
-            'imu': self.imu,                 # MPU6050 姿态角（None=未连接）
+            'bad': self.bad_frames,
+            'imu': self.imu,                 # 兼容旧客户端；新客户端走 /ws/imu
+            'fver': self.frame_ver,
         }
         return buf.tobytes(), header
 
+    def process_infer(self):
+        """独立推理线程：只对新帧推理，结果写入 dets 缓存。"""
+        if not (self.detect_enabled and self.model is not None):
+            return
+        if self.frame_ver == self._infer_ver:
+            return  # 这一帧已推理过
+        img = self.frame
+        if img is None:
+            return
+        self._infer_ver = self.frame_ver
+        try:
+            t0 = time.perf_counter()
+            res = self.model.predict(
+                img, imgsz=self.imgsz, conf=self.conf, iou=self.iou,
+                classes=self.classes, verbose=False)
+            self.infer_ms = (time.perf_counter() - t0) * 1000.0
+            r = res[0]
+            dets = []
+            for b in r.boxes:
+                x1, y1, x2, y2 = (float(v) for v in b.xyxy[0].tolist())
+                cid = int(b.cls[0])
+                dets.append({
+                    'x1': round(x1, 1), 'y1': round(y1, 1),
+                    'x2': round(x2, 1), 'y2': round(y2, 1),
+                    'cls': cid, 'name': r.names[cid],
+                    'conf': round(float(b.conf[0]), 3),
+                })
+            self.dets = dets
+        except Exception as e:
+            self.detect_enabled = False
+            self.get_logger().warn(f'推理出错，降级为纯预览：{e}')
+
 
 class Hub:
-    """推理结果的共享槽。worker 写，WebSocket 客户端读。"""
+    """图像帧共享槽。preview 线程写，WebSocket 客户端读。"""
 
     def __init__(self):
         self.jpeg = b''
@@ -246,7 +248,22 @@ class Hub:
         return struct.pack('<I', len(self.header)) + self.header + self.jpeg
 
 
+class ImuHub:
+    """IMU 角度共享槽。rclpy 回调写，/ws/imu 客户端读，50Hz 独立推送。"""
+
+    def __init__(self):
+        self.payload = b''
+        self.ver = 0
+
+    def put(self, imu):
+        if not imu:
+            return
+        self.payload = json.dumps(imu, ensure_ascii=False).encode('utf-8')
+        self.ver += 1
+
+
 hub = Hub()
+imu_hub = ImuHub()
 node = None
 app = FastAPI()
 
@@ -260,7 +277,6 @@ def token_ok(token_from_request: str) -> bool:
 
 @app.get('/')
 async def index(request: Request):
-    # 公网暴露时靠 token 防陌生人：URL 带 ?token=xxx，通过后种 7 天 Cookie。
     supplied = request.query_params.get('token', '') or request.cookies.get('vt', '')
     if not token_ok(supplied):
         return HTMLResponse('访问令牌错误', status_code=403)
@@ -277,23 +293,29 @@ async def health():
         h = json.loads(hub.header.decode('utf-8')) if hub.header else {}
     except Exception:
         pass
+    imu = None
+    try:
+        imu = json.loads(imu_hub.payload) if imu_hub.payload else None
+    except Exception:
+        pass
     return {
         'status': 'ok',
         'frames': hub.ver,
         'fps': h.get('fps', 0),
+        'stream_fps': h.get('fps', 0),
         'infer_ms': h.get('infer_ms', 0),
         'lat_ms': h.get('lat_ms', 0),
         'n': h.get('n', 0),
         'targets': len(h.get('dets', [])),
-        'detect': h.get('detect', False),   # 是否启用推理
-        'bad': h.get('bad', 0),             # 坏帧累计
-        'imu': h.get('imu'),                # MPU6050 姿态角（None=未连接）
+        'detect': h.get('detect', False),
+        'bad': h.get('bad', 0),
+        'imu': imu,
     }
 
 
 @app.websocket('/ws')
 async def ws_endpoint(ws: WebSocket):
-    # WebSocket 握手时校验 token（query 参数优先，其次 Cookie）。
+    """图像通道：帧头仍带 imu 快照，兼容旧客户端。"""
     supplied = ws.query_params.get('token', '') or ws.cookies.get('vt', '')
     if not token_ok(supplied):
         await ws.close(code=4403, reason='bad token')
@@ -305,28 +327,63 @@ async def ws_endpoint(ws: WebSocket):
             if hub.ver != last_ver and hub.jpeg:
                 await ws.send_bytes(hub.pack())
                 last_ver = hub.ver
-            await asyncio.sleep(0.008)
+            await asyncio.sleep(0.004)
     except WebSocketDisconnect:
         pass
     except Exception:
         pass
 
 
-def worker_loop():
-    """ROS 执行 + 推理：只处理最新帧，绝不积压。"""
+@app.websocket('/ws/imu')
+async def ws_imu_endpoint(ws: WebSocket):
+    """姿态角通道：50Hz 纯 JSON，与图像/推理完全解耦。"""
+    supplied = ws.query_params.get('token', '') or ws.cookies.get('vt', '')
+    if not token_ok(supplied):
+        await ws.close(code=4403, reason='bad token')
+        return
+    await ws.accept()
+    last_ver = -1
+    try:
+        while True:
+            if imu_hub.ver != last_ver and imu_hub.payload:
+                await ws.send_bytes(imu_hub.payload)
+                last_ver = imu_hub.ver
+            await asyncio.sleep(0.005)   # 最多 200Hz，实际跟 IMU 50Hz
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+
+
+def spin_loop():
+    """只跑 rclpy 回调：图像解码 + IMU 写入，绝不推理。"""
     while rclpy.ok():
-        rclpy.spin_once(node, timeout_sec=0.01)
-        out = node.process()
+        rclpy.spin_once(node, timeout_sec=0.005)
+
+
+def preview_loop():
+    """按推流帧率上限取最新帧编码推送，不等推理。"""
+    interval = 1.0 / max(node.stream_fps, 1)
+    while rclpy.ok():
+        out = node.process_preview()
         if out:
             hub.put(*out)
+        time.sleep(interval)
+
+
+def infer_loop():
+    """独立推理：慢就慢，不阻塞图像推流。"""
+    while rclpy.ok():
+        node.process_infer()
+        time.sleep(0.003)
 
 
 def main(args=None):
     global node
     rclpy.init(args=args)
     node = FrameSource()
-    t = threading.Thread(target=worker_loop, daemon=True)
-    t.start()
+    for target in (spin_loop, preview_loop, infer_loop):
+        threading.Thread(target=target, daemon=True).start()
     try:
         uvicorn.run(app, host=node.bind, port=node.port, log_level='warning')
     finally:
