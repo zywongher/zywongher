@@ -3,11 +3,11 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>实时视觉检测 · MPU6050 姿态</title>
+<title>实时视觉检测 · MPU6050 3D 陀螺仪</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { background: #0d1117; color: #e6edf3; font-family: -apple-system, "Segoe UI", Roboto, sans-serif; }
-  .wrap { max-width: 1180px; margin: 0 auto; padding: 16px; }
+  .wrap { max-width: 1220px; margin: 0 auto; padding: 16px; }
   .bar { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; padding: 10px 14px;
          background: #161b22; border: 1px solid #30363d; border-radius: 8px; margin-bottom: 12px; }
   .bar h1 { font-size: 16px; font-weight: 600; margin-right: auto; }
@@ -16,26 +16,34 @@
   #state { font-size: 13px; padding: 3px 10px; border-radius: 12px; background: #30363d; }
   #state.on { background: #1a7f37; color: #fff; }
   #state.off { background: #8b1a1a; color: #fff; }
-  .main { display: grid; grid-template-columns: minmax(0, 3fr) minmax(250px, 1fr); gap: 12px; }
-  @media (max-width: 860px) { .main { grid-template-columns: 1fr; } }
+  .main { display: grid; grid-template-columns: minmax(0, 3fr) minmax(280px, 1fr); gap: 12px; }
+  @media (max-width: 900px) { .main { grid-template-columns: 1fr; } }
   .stage { position: relative; width: 100%; aspect-ratio: 4/3; background: #000;
            border: 1px solid #30363d; border-radius: 8px; overflow: hidden; }
   canvas { width: 100%; height: 100%; display: block; }
   .hint { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
           color: #484f58; font-size: 14px; pointer-events: none; }
+  .hud { position: absolute; top: 10px; left: 10px; background: rgba(13,17,23,.78);
+         border: 1px solid #30363d; border-radius: 8px; padding: 8px 12px; pointer-events: none; }
+  .hud .row { display: flex; justify-content: space-between; gap: 18px; line-height: 1.65; }
+  .hud .row span { font-size: 11px; color: #8b949e; }
+  .hud .row b { font-size: 15px; font-variant-numeric: tabular-nums; }
+  .hud .r span, .hud .r b { color: #ff7b72; }
+  .hud .p span, .hud .p b { color: #d2a8ff; }
+  .hud .y span, .hud .y b { color: #79c0ff; }
   .panel { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 12px; }
   .panel h2 { font-size: 13px; color: #8b949e; font-weight: 600; margin-bottom: 10px;
               display: flex; align-items: center; justify-content: space-between; }
   #imuState { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: #30363d; color: #c9d1d9; }
   #imuState.on { background: #1a7f37; color: #fff; }
   #imuState.off { background: #6e2e2e; color: #fff; }
-  #horizon { width: 100%; aspect-ratio: 1; display: block; border-radius: 6px; background: #0d1117; }
+  #gyro3d { width: 100%; aspect-ratio: 1; display: block; border-radius: 6px; background: #0d1117; }
   .angles { margin-top: 10px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
   .ang { background: #0d1117; border: 1px solid #30363d; border-radius: 6px; padding: 8px 4px; text-align: center; }
   .ang span { display: block; font-size: 11px; color: #8b949e; }
-  .ang b { font-size: 18px; font-variant-numeric: tabular-nums; }
+  .ang b { font-size: 19px; font-variant-numeric: tabular-nums; }
   .ang.roll b { color: #ff7b72; } .ang.pitch b { color: #d2a8ff; } .ang.yaw b { color: #79c0ff; }
-  .detail { margin-top: 10px; font-size: 12px; color: #8b949e; line-height: 1.8; }
+  .detail { margin-top: 10px; font-size: 12px; color: #8b949e; line-height: 1.85; }
   .detail b { color: #c9d1d9; font-variant-numeric: tabular-nums; }
   .ctl { margin-top: 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .ctl input { flex: 1; min-width: 200px; padding: 8px 10px; background: #0d1117; color: #e6edf3;
@@ -48,7 +56,7 @@
 <body>
 <div class="wrap">
   <div class="bar">
-    <h1>实时视觉检测 <span class="stat">yolov8n · MPU6050</span></h1>
+    <h1>实时视觉检测 <span class="stat">yolov8n · MPU6050 3D</span></h1>
     <span class="stat">渲染 <b id="fps">—</b> fps</span>
     <span class="stat">推理 <b id="infer">—</b> ms</span>
     <span class="stat">延迟 <b id="lat">—</b> ms</span>
@@ -58,11 +66,16 @@
   <div class="main">
     <div class="stage">
       <canvas id="cv" width="640" height="480"></canvas>
+      <div class="hud" id="hud">
+        <div class="row r"><span>ROLL 横滚</span><b id="hudRoll">—</b></div>
+        <div class="row p"><span>PITCH 俯仰</span><b id="hudPitch">—</b></div>
+        <div class="row y"><span>YAW 航向</span><b id="hudYaw">—</b></div>
+      </div>
       <div class="hint" id="hint">等待视频流…</div>
     </div>
     <div class="panel">
-      <h2>MPU6050 姿态 <span id="imuState" class="off">未连接</span></h2>
-      <canvas id="horizon" width="240" height="240"></canvas>
+      <h2>MPU6050 3D 陀螺仪 <span id="imuState" class="off">未连接</span></h2>
+      <canvas id="gyro3d" width="300" height="300"></canvas>
       <div class="angles">
         <div class="ang roll"><span>横滚 ROLL</span><b id="roll">—</b></div>
         <div class="ang pitch"><span>俯仰 PITCH</span><b id="pitch">—</b></div>
@@ -84,12 +97,15 @@
 <script>
 const cv = document.getElementById('cv');
 const ctx = cv.getContext('2d');
-const hz = document.getElementById('horizon');
-const hctx = hz.getContext('2d');
+const gz = document.getElementById('gyro3d');
+const gctx = gz.getContext('2d');
 const $ = id => document.getElementById(id);
-let ws = null, renderFps = 0, frames = 0, lastFpsT = performance.now();
+let ws = null, frames = 0, lastFpsT = performance.now();
 const COLORS = ['#f85','#5af','#5f8','#fa5','#a5f','#ff5','#5ff','#f5a'];
+
 let latestImu = null;
+let cur = { roll: 0, pitch: 0, yaw: 0 };   // 插值后的平滑角度
+let spin = 0;                               // 陀螺转子自转相位
 
 function defaultUrl() {
   if (location.protocol === 'file:') return 'ws://<设备IP>:8000/ws';
@@ -103,36 +119,115 @@ function setState(txt, on) {
   $('state').className = on ? 'on' : 'off';
 }
 
-// 姿态仪：地平线随 roll 旋转、随 pitch 上下移动（背景天空/地面）
-function drawHorizon(im) {
-  const W = hz.width, H = hz.height, cx = W/2, cy = H/2;
-  hctx.clearRect(0,0,W,H);
-  hctx.save();
-  hctx.beginPath(); hctx.rect(0,0,W,H); hctx.clip();
-  hctx.translate(cx, cy);
-  hctx.rotate(-im.roll * Math.PI / 180);
-  const shift = Math.max(-H, Math.min(H, im.pitch * 2.2));
-  hctx.fillStyle = '#1f6feb'; hctx.fillRect(-W, -H*2 + shift, W*2, H*2);      // 天空
-  hctx.fillStyle = '#7a4a22'; hctx.fillRect(-W, shift, W*2, H*2);             // 地面
-  hctx.strokeStyle = '#e6edf3'; hctx.lineWidth = 2;
-  hctx.beginPath(); hctx.moveTo(-W, shift); hctx.lineTo(W, shift); hctx.stroke();
-  // 俯仰刻度线
-  hctx.strokeStyle = 'rgba(230,237,243,.55)'; hctx.lineWidth = 1;
-  for (let a = 10; a <= 60; a += 10) {
-    const y1 = shift + a*2.2, y2 = shift - a*2.2;
-    hctx.beginPath(); hctx.moveTo(-24, y1); hctx.lineTo(24, y1); hctx.stroke();
-    hctx.beginPath(); hctx.moveTo(-24, y2); hctx.lineTo(24, y2); hctx.stroke();
+/* ---------- 3D 陀螺仪：纯 Canvas 投影，无外部依赖 ----------
+   坐标系：X 右、Y 上、Z 朝观察者
+   三个正交环分别对应 roll(Z轴)/pitch(X轴)/yaw(Y轴)，中心转子自转 */
+function rotX(a, v) { const c=Math.cos(a), s=Math.sin(a); return [v[0], v[1]*c-v[2]*s, v[1]*s+v[2]*c]; }
+function rotY(a, v) { const c=Math.cos(a), s=Math.sin(a); return [v[0]*c+v[2]*s, v[1], -v[0]*s+v[2]*c]; }
+function rotZ(a, v) { const c=Math.cos(a), s=Math.sin(a); return [v[0]*c-v[1]*s, v[0]*s+v[1]*c, v[2]]; }
+
+function makeRing(plane, r, n) {
+  const pts = [];
+  for (let i = 0; i <= n; i++) {
+    const a = i / n * Math.PI * 2, c = Math.cos(a)*r, s = Math.sin(a)*r;
+    if (plane === 'xy') pts.push([c, s, 0]);
+    else if (plane === 'yz') pts.push([0, c, s]);
+    else pts.push([c, 0, s]);
   }
-  hctx.restore();
-  // 固定飞机标记
-  hctx.strokeStyle = '#f0883e'; hctx.lineWidth = 3;
-  hctx.beginPath(); hctx.moveTo(cx-38, cy); hctx.lineTo(cx-12, cy); hctx.stroke();
-  hctx.beginPath(); hctx.moveTo(cx+12, cy); hctx.lineTo(cx+38, cy); hctx.stroke();
-  hctx.beginPath(); hctx.moveTo(cx, cy-8); hctx.lineTo(cx, cy+8); hctx.stroke();
-  // 外圈
-  hctx.strokeStyle = '#30363d'; hctx.lineWidth = 2;
-  hctx.beginPath(); hctx.arc(cx, cy, W/2-2, 0, Math.PI*2); hctx.stroke();
+  return pts;
 }
+
+function lerpAngle(a, b, t) {
+  let d = b - a;
+  while (d > 180) d -= 360;
+  while (d < -180) d += 360;
+  return a + d * t;
+}
+
+function drawGyro() {
+  const W = gz.width, H = gz.height, cx = W/2, cy = H/2;
+  const R = Math.min(W, H) * 0.34;
+  const D = 700; // 视距，控制透视强度
+  gctx.clearRect(0, 0, W, H);
+
+  const yr = cur.yaw * Math.PI/180, pr = cur.pitch * Math.PI/180, rr = cur.roll * Math.PI/180;
+  // 整体旋转 R = Ry(yaw) · Rx(pitch) · Rz(roll)
+  function xf(v) { return rotY(yr, rotX(pr, rotZ(rr, v))); }
+  function proj(v) {
+    const f = D / (D - v[2]);
+    return [cx + v[0]*f, cy - v[1]*f];
+  }
+
+  const rings = [
+    { pts: makeRing('xy', R, 72), color: '#ff7b72' },       // roll 环
+    { pts: makeRing('yz', R*0.84, 72), color: '#d2a8ff' },  // pitch 环
+    { pts: makeRing('xz', R*0.68, 72), color: '#79c0ff' },  // yaw 环
+  ];
+
+  // 按深度排序线段：远(小z)先画，近(大z)后画 → 自然的遮挡关系
+  const segs = [];
+  for (const ring of rings) {
+    for (let i = 0; i < ring.pts.length-1; i++) {
+      const a = xf(ring.pts[i]), b = xf(ring.pts[i+1]);
+      segs.push({ a, b, color: ring.color, z: (a[2]+b[2])/2 });
+    }
+  }
+  segs.sort((p, q) => p.z - q.z);
+  gctx.lineCap = 'round';
+  for (const s of segs) {
+    const pa = proj(s.a), pb = proj(s.b);
+    const depth = Math.max(0, Math.min(1, (s.z + R) / (2*R)));
+    gctx.strokeStyle = s.color;
+    gctx.globalAlpha = 0.35 + 0.65 * depth;
+    gctx.lineWidth = 1.6 + 1.2 * depth;
+    gctx.beginPath(); gctx.moveTo(pa[0], pa[1]); gctx.lineTo(pb[0], pb[1]); gctx.stroke();
+  }
+  gctx.globalAlpha = 1;
+
+  // 中心陀螺转子：在本地 XY 平面随 spin 自转，整体跟随姿态
+  const rr2 = R * 0.40;
+  const rotor = [];
+  for (let i = 0; i <= 48; i++) {
+    const a = i/48*Math.PI*2;
+    rotor.push(xf([Math.cos(a)*rr2, Math.sin(a)*rr2, 0]));
+  }
+  gctx.beginPath();
+  rotor.forEach((v, i) => { const p = proj(v); i ? gctx.lineTo(p[0], p[1]) : gctx.moveTo(p[0], p[1]); });
+  gctx.closePath();
+  gctx.fillStyle = 'rgba(88,166,255,.13)'; gctx.fill();
+  gctx.strokeStyle = '#58a6ff'; gctx.globalAlpha = .75; gctx.lineWidth = 1.5; gctx.stroke();
+  // 转子辐条（自转可见）
+  for (let k = 0; k < 6; k++) {
+    const a = spin + k*Math.PI/3;
+    const o = proj(xf([0,0,0])), e = proj(xf([Math.cos(a)*rr2*0.9, Math.sin(a)*rr2*0.9, 0]));
+    gctx.strokeStyle = '#58a6ff'; gctx.globalAlpha = .5; gctx.lineWidth = 1;
+    gctx.beginPath(); gctx.moveTo(o[0], o[1]); gctx.lineTo(e[0], e[1]); gctx.stroke();
+  }
+  gctx.globalAlpha = 1;
+  // 轴心标记
+  const oc = proj(xf([0,0,0]));
+  gctx.fillStyle = '#f0883e';
+  gctx.beginPath(); gctx.arc(oc[0], oc[1], 3.5, 0, Math.PI*2); gctx.fill();
+
+  // 画布内角标
+  gctx.font = '11px sans-serif';
+  gctx.fillStyle = '#ff7b72'; gctx.fillText('ROLL ' + cur.roll.toFixed(1) + '°', 8, 16);
+  gctx.fillStyle = '#d2a8ff'; gctx.fillText('PITCH ' + cur.pitch.toFixed(1) + '°', 8, 30);
+  gctx.fillStyle = '#79c0ff'; gctx.fillText('YAW ' + cur.yaw.toFixed(1) + '°', 8, 44);
+}
+
+// 动画循环：数据 8Hz → 插值平滑到 60fps
+function animate() {
+  if (latestImu && latestImu.valid) {
+    cur.roll  = lerpAngle(cur.roll,  latestImu.roll,  0.18);
+    cur.pitch = lerpAngle(cur.pitch, latestImu.pitch, 0.18);
+    cur.yaw   = lerpAngle(cur.yaw,   latestImu.yaw,   0.18);
+  }
+  spin += 0.045;
+  drawGyro();
+  requestAnimationFrame(animate);
+}
+animate();
 
 function updateImu(im) {
   if (!im || !im.valid) {
@@ -143,14 +238,13 @@ function updateImu(im) {
   latestImu = im;
   $('imuState').textContent = im.still ? '静止·已消零漂' : '运动中';
   $('imuState').className = 'on';
-  $('roll').textContent = im.roll.toFixed(1) + '°';
-  $('pitch').textContent = im.pitch.toFixed(1) + '°';
-  $('yaw').textContent = im.yaw.toFixed(1) + '°';
+  const rs = im.roll.toFixed(1)+'°', ps = im.pitch.toFixed(1)+'°', ys = im.yaw.toFixed(1)+'°';
+  $('roll').textContent = rs; $('pitch').textContent = ps; $('yaw').textContent = ys;
+  $('hudRoll').textContent = rs; $('hudPitch').textContent = ps; $('hudYaw').textContent = ys;
   $('gyro').textContent = im.gx.toFixed(1)+' / '+im.gy.toFixed(1)+' / '+im.gz.toFixed(1);
   $('bias').textContent = im.bias_x.toFixed(2)+' / '+im.bias_y.toFixed(2);
   $('temp').textContent = im.temp.toFixed(1);
   $('still').textContent = im.still ? '静止（yaw 回收中）' : '运动';
-  drawHorizon(im);
 }
 
 function drawFrame(buf) {
@@ -195,7 +289,7 @@ function drawFrame(buf) {
     frames++;
     const now = performance.now();
     if (now - lastFpsT >= 1000) {
-      renderFps = frames * 1000 / (now - lastFpsT);
+      $('fps').textContent = header.fps;
       frames = 0; lastFpsT = now;
     }
   };
