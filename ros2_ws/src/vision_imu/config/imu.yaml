@@ -1,6 +1,7 @@
 # MPU6050 参数。改这里即可，不用重新编译。
-# 接线（物理引脚号）：VCC->3V3(1)  GND->GND(6)  SDA->GPIO2(3)  SCL->GPIO3(5)
-# AD0->GND 地址0x68；AD0->3V3 地址0x69。启用I2C：raspi-config -> Interface Options -> I2C
+# 树莓派5（与4B引脚兼容）：VCC->3V3(1) GND->GND(6) SDA->GPIO2(3) SCL->GPIO3(5)
+# AD0->GND 地址0x68；AD0->3V3 地址0x69。Pi5默认已启用I2C1；若无 /dev/i2c-1，
+# 在 /boot/firmware/config.txt 加 dtparam=i2c_arm=on 后重启（Pi5路径含firmware）
 vision_imu:
   ros__parameters:
     # ---- I2C 硬件 ----

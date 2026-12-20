@@ -74,29 +74,40 @@ ros2 run vision_imu imu_node --ros-args --params-file install/vision_imu/share/v
 
 ### 3. MPU6050 陀螺仪（可选）
 
-#### 3.1 GPIO 接线（树莓派 40pin，物理引脚号）
+#### 3.1 GPIO 接线（树莓派 5，40pin 物理引脚号）
 
-| MPU6050 | 树莓派 | 物理引脚 | 说明 |
+**先澄清一件事**：树莓派 5 的 40pin 排针与 4B **物理兼容、编号完全一致**。GPIO2/GPIO3 在 Pi 5 上仍是 I2C1 的 SDA/SCL（物理脚 3/5），所以接线和老项目一模一样，不用改线序。Pi 5 新增的额外 I2C 总线（i2c0/i2c2/i2c3…）都不用管，我们只用默认的 i2c1。
+
+| MPU6050 | 树莓派 5 | 物理引脚 | 说明 |
 |---|---|---|---|
-| VCC | 3V3 | 1 | **必须 3.3V，严禁接 5V** |
+| VCC | 3V3 | 1 | **必须 3.3V，严禁接 5V（脚 2/4）** |
 | GND | GND | 6 | 共地 |
-| SDA | GPIO2 (I2C1 SDA) | 3 | 数据线 |
-| SCL | GPIO3 (I2C1 SCL) | 5 | 时钟线 |
+| SDA | GPIO2 (I2C1 SDA) | 3 | 数据线，板上已有 1.8kΩ 上拉 |
+| SCL | GPIO3 (I2C1 SCL) | 5 | 时钟线，板上已有 1.8kΩ 上拉 |
 | AD0 | GND 或 3V3 | 6 / 1 | 接 GND 地址 `0x68`，接 3V3 地址 `0x69` |
-| INT | 可不接；可接 GPIO17 | 11 | 本节点用定时轮询，不依赖中断脚 |
+| INT | 可不接（可接 GPIO17=脚 11） | 11 | 本节点用定时轮询，不依赖中断脚 |
 
-> 引脚号是**物理位置编号**（1~40），不是 BCM GPIO 编号。I2C 只有 GPIO2/GPIO3 这一组硬件脚，不要接到别的口。
+> 引脚号是**物理位置编号**（1~40），不是 BCM GPIO 编号。GPIO2/GPIO3 是板上唯一自带上拉电阻的 I2C 脚，所以直接接即可，无需外接上拉。
 
-启用 I2C 并验证：
+**Pi 5 启用 I2C 的三个要点（和 4B 的差异都在这）**：
+
+1. **Pi 5 官方系统默认已启用 I2C1**（用于 HAT 识别），多数情况不用做任何配置，`/dev/i2c-1` 直接存在。先跑一次 `ls /dev/i2c-*` 确认。
+2. **配置文件路径变了**：Pi 5 用 `/boot/firmware/config.txt`（老 Pi 是 `/boot/config.txt`）。若 `/dev/i2c-1` 不存在，在此文件加 `dtparam=i2c_arm=on` 后重启；或用 `sudo raspi-config → Interface Options → I2C → Yes`。
+3. **我们的 Ubuntu 24.04 系统可能没装 raspi-config**，直接改配置文件更稳。
 
 ```bash
-sudo raspi-config          # Interface Options -> I2C -> Yes（或 /boot/firmware/config.txt 加 dtparam=i2c_arm=on）
+ls /dev/i2c-*                       # 先看有没有 i2c-1，有就跳过下面两步
+sudo raspi-config                   # 没有就启用（若系统带此工具）
+# 或者：echo "dtparam=i2c_arm=on" | sudo tee -a /boot/firmware/config.txt
 sudo reboot
-i2cdetect -y 1             # 应看到 0x68（AD0 接 3V3 则为 0x69）；apt install i2c-tools
-pip install smbus2         # 驱动依赖
+sudo apt install -y i2c-tools
+i2cdetect -y 1                      # 应看到 0x68（AD0 接 3V3 则为 0x69）
+pip install smbus2                  # 驱动依赖
 ```
 
-把 `imu.yaml` 的 `i2c_addr` 按 `i2cdetect` 结果改成 `0x68`/`0x69`。**上电校准约 2 秒，期间保持传感器不动**（节点启动时会打印静止零偏）。无硬件调试可把 `mock: true`，用带零漂的仿真数据验证链路。
+Pi 5 若用 **GPIO4/GPIO5 等其他脚** 做 I2C 才需要额外 overlay，且 overlay 名字带 `-pi5` 后缀（如 `dtoverlay=i2c2-pi5`）——本项目不用，直接用脚 3/5 即可避开这些坑。
+
+把 `imu.yaml` 的 `i2c_addr` 按 `i2cdetect` 结果改成 `0x68`/`0x69`，`i2c_bus` 保持 `1`。**上电校准约 2 秒，期间保持传感器不动**（节点启动时会打印静止零偏）。无硬件调试可把 `mock: true`，用带零漂的仿真数据验证链路。
 
 #### 3.2 angles 话题
 
