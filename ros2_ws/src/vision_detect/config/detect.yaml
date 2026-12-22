@@ -2,11 +2,11 @@
 vision_detect:
   ros__parameters:
     topic: /image_raw/compressed
-    model: ~/shapes_best.pt    # 电赛C题图形模型(100张训练:circle/triangle/square)
-    imgsz: 320          # 640→320 提速 3 倍；图形目标大，320 够用
-    conf: 0.3           # 图形模型置信度偏低，降到 0.3 减少漏检
+    model: ~/yolo11n.pt        # Ultralytics 官方开源模型（COCO 80类：人/车/手机/杯子等）
+    imgsz: 320          # 320 提速；COCO 目标大小不一，320 够用且快
+    conf: 0.4           # 通用检测标准阈值，减少误检
     iou: 0.7
-    classes: []        # 空 = 输出模型全部类别；图形模型本身就是 circle/triangle/square 3 类
+    classes: []        # 空 = 输出全部80类；如只想要某几类可填编号如 [0, 67]（人、手机）
     quality: 80
     threads: 4         # 虚拟机 4 核，按物理核给
     port: 8000
