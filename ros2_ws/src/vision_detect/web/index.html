@@ -288,11 +288,17 @@ function drawFrame(buf) {
     $('infer').textContent = header.infer_ms;
     $('lat').textContent = header.lat_ms;
     $('targets').textContent = header.dets.length;
+    // 视频信号中断提示：服务端 >0.5s 没收到新帧时 fresh=false
+    if (header.fresh === false) {
+      $('hint').textContent = '视频信号中断（摄像头或采集节点离线）';
+      $('hint').style.display = 'flex';
+    } else {
+      $('hint').style.display = 'none';
+    }
     // IMU 走独立 /ws/imu 通道；这里只在 IMU 通道未连接时用帧头快照兜底
     if (!wsImu || wsImu.readyState !== WebSocket.OPEN) {
       if (header.imu !== undefined) updateImu(header.imu);
     }
-    $('hint').style.display = 'none';
     frames++;
     const now = performance.now();
     if (now - lastFpsT >= 1000) {

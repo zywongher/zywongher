@@ -98,11 +98,13 @@ class FrameSource(Node):
 
         # 共享状态（多线程读写，简单赋值在 CPython GIL 下原子）
         self.frame = None
-        self.stamp = 0.0
-        self.frame_ver = 0          # 图像帧版本号：推理线程据此判断是否处理新帧
+        self.recv_t = time.monotonic()  # 本地接收时刻（单调时钟，不受系统时钟跳变影响）
+        self.frame_ver = 0          # 图像帧版本号：推理/preview 线程据此判断是否处理新帧
         self.dets = []              # 检测框缓存（推理线程写，preview 线程读）
         self.infer_ms = 0.0
         self._infer_ver = -1
+        self._preview_ver = -1      # preview 已推送的帧版本号：避免重复推旧帧
+        self._last_hb = 0.0         # 上次心跳帧时间（信号中断时低频推送告知前端）
         self.n_recv = 0
         self.n_stream = 0
         # 注意：stream_fps 由 _declare_params 设为配置值，这里不要覆盖，
@@ -159,16 +161,31 @@ class FrameSource(Node):
             self.bad_frames += 1
             return
         self.frame = img
-        self.stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        # 用本地单调时钟记录接收时刻，不用 ROS 消息头时间戳：
+        # 采集节点与推理节点的系统时钟可能不同步，相减会得到几万毫秒的假延迟
+        self.recv_t = time.monotonic()
         self.frame_ver += 1
         self.n_recv += 1
 
     def process_preview(self):
         """取最新帧直接编码推流（不推理）——图像帧率 = 采集帧率，与推理无关。"""
+        # 只推新帧：帧号没变说明没有新图。
+        # 但若超过 0.5s 没新帧，推一个带 fresh=false 的心跳帧告知前端"信号中断"，
+        # 而不是反复推旧帧（那会让延迟显示无限累加）。
+        age = time.monotonic() - self.recv_t
+        if self.frame_ver == self._preview_ver:
+            if age < 0.5:
+                return None
+            # 心跳帧：1 秒一次，复用最后一帧 JPEG 但标记 fresh=false
+            if time.monotonic() - self._last_hb < 1.0:
+                return None
+            self._last_hb = time.monotonic()
+            if self.frame is None:
+                return None
         img = self.frame
         if img is None:
             return None
-        stamp = self.stamp
+        self._preview_ver = self.frame_ver
         ok, buf = cv2.imencode(
             '.jpg', img, [int(cv2.IMWRITE_JPEG_QUALITY), self.quality])
         if not ok:
@@ -189,9 +206,11 @@ class FrameSource(Node):
             'detect': self.detect_enabled,
             'fps': round(self.stream_fps, 1),
             'infer_ms': round(self.infer_ms, 1),
-            'lat_ms': round((time.time() - stamp) * 1000.0, 1),
+            # 本地单调时钟：采集回调接收 → 编码推流的真实链路耗时，有上界不会爆炸
+            'lat_ms': round((time.monotonic() - self.recv_t) * 1000.0, 1),
             'n': self.n_recv,
             'bad': self.bad_frames,
+            'fresh': (time.monotonic() - self.recv_t) < 0.5,  # 帧是否新鲜（>0.5s 没新帧=信号中断）
             'imu': self.imu,                 # 兼容旧客户端；新客户端走 /ws/imu
             'fver': self.frame_ver,
         }
@@ -309,6 +328,7 @@ async def health():
         'targets': len(h.get('dets', [])),
         'detect': h.get('detect', False),
         'bad': h.get('bad', 0),
+        'fresh': h.get('fresh', False),      # 帧是否新鲜（False=视频信号中断）
         'imu': imu,
     }
 
