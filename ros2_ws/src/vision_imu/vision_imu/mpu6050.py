@@ -51,8 +51,9 @@ class MPU6050:
         self.mock = bool(mock)
         self.gyro_sens = GYRO_SENS[self.gyro_range]
         self.accel_sens = ACCEL_SENS[self.accel_range]
-        self.gyro_bias = [0.0, 0.0, 0.0]  # 静止校准出的零偏 (°/s)
+        self.gyro_bias = [0.0, 0.0, 0.0]  # 静止校准出的零偏 (LSB)
         self.accel_bias = [0.0, 0.0, 0.0]  # 加速度计零偏 (LSB)
+        self.g_ref = None                 # 校准姿态的重力方向（单位向量），角度零基准
         self.i2c = None
         self._mock_t0 = time.monotonic()
         self._mock_calibrating = False  # 校准阶段输出静止数据，否则会把运动当零偏
@@ -140,8 +141,12 @@ class MPU6050:
         n = float(samples)
         self._mock_calibrating = False
         self.gyro_bias = [sx / n, sy / n, sz / n]
-        # 加速度计理想静止：ax=ay=0, az=+1g
-        self.accel_bias = [axs / n, ays / n, azs / n - self.accel_sens]
+        # 姿态零基准 = 校准时的重力方向单位向量。
+        # 不再假设 az=+1g（传感器可能正放/倒放/侧放），角度输出的是相对此姿态的增量。
+        gx_avg, gy_avg, gz_avg = axs / n, ays / n, azs / n
+        gn = math.sqrt(gx_avg ** 2 + gy_avg ** 2 + gz_avg ** 2)
+        self.g_ref = (gx_avg / gn, gy_avg / gn, gz_avg / gn) if gn > 1e-6 else (0, 0, 1)
+        self.accel_bias = [0.0, 0.0, 0.0]  # 不再用绝对零偏，靠 g_ref 相对基准
         return list(self.gyro_bias)
 
     # ---------- 工程单位读取 ----------
@@ -153,24 +158,32 @@ class MPU6050:
           acc_roll / acc_pitch : 由重力方向算出的角度（度），作为观测量
         """
         ax, ay, az, gx, gy, gz, temp_raw = self.read_raw()
-        ax_r = ax - self.accel_bias[0]
-        ay_r = ay - self.accel_bias[1]
-        az_r = az - self.accel_bias[2]
-        ax_ms2 = ax_r / self.accel_sens * G
-        ay_ms2 = ay_r / self.accel_sens * G
-        az_ms2 = az_r / self.accel_sens * G
+        ax_ms2 = ax / self.accel_sens * G
+        ay_ms2 = ay / self.accel_sens * G
+        az_ms2 = az / self.accel_sens * G
         # 先减 LSB 零偏，再换算成 °/s（gyro_bias 存的是原始 LSB）
         gx_dps = (gx - self.gyro_bias[0]) / self.gyro_sens
         gy_dps = (gy - self.gyro_bias[1]) / self.gyro_sens
         gz_dps = (gz - self.gyro_bias[2]) / self.gyro_sens
-        acc_roll = math.degrees(math.atan2(ay_r, az_r))
-        acc_pitch = math.degrees(math.atan2(-ax_r, math.hypot(ay_r, az_r)))
         temp_c = temp_raw / 340.0 + 36.71
+
+        # 相对校准姿态的倾角（向量夹角，不跨 atan2 分支）
+        g_now = (ax / self.accel_sens, ay / self.accel_sens, az / self.accel_sens)
+        gn = math.sqrt(sum(v * v for v in g_now))
+        g_unit = tuple(v / gn for v in g_now) if gn > 1e-6 else (0, 0, 1)
+        if self.g_ref is not None:
+            from .kalman import relative_tilt
+            acc_roll, acc_pitch = relative_tilt(g_unit, self.g_ref)
+        else:
+            acc_roll = acc_pitch = 0.0
+        # 加速度可信：模长接近 1g（无运动加速度干扰）
+        acc_ok = abs(gn - 1.0) < 0.15
         return {
             'ax': ax_ms2, 'ay': ay_ms2, 'az': az_ms2,
             'gx': gx_dps, 'gy': gy_dps, 'gz': gz_dps,
             'temp': temp_c,
             'acc_roll': acc_roll, 'acc_pitch': acc_pitch,
+            'acc_ok': acc_ok,
         }
 
 

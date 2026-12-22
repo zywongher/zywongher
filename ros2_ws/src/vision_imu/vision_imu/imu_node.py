@@ -128,17 +128,23 @@ class ImuNode(Node):
             self.pub.publish(Float32MultiArray(data=arr))
             return
 
-        roll = self.kf_roll.update(d['acc_roll'], d['gx'], dt)
-        pitch = self.kf_pitch.update(d['acc_pitch'], d['gy'], dt)
-
-        # yaw：陀螺积分（gx/gy/gz 已减静止零偏），静止时缓慢回收抑制漂移
-        self.yaw = wrap_180(self.yaw + d['gz'] * dt)
+        # 静止判定：三轴角速度都小 + 加速度接近1g（无运动加速度）
         acc_norm = math.sqrt(d['ax'] ** 2 + d['ay'] ** 2 + d['az'] ** 2)
         still = (abs(d['gx']) < self.still_gyro_th
                  and abs(d['gy']) < self.still_gyro_th
                  and abs(d['gz']) < self.still_gyro_th
                  and abs(acc_norm - G) < self.still_acc_th)
+        # 加速度计可信条件：模长接近1g。静止时最可信，用来锁定角度消零漂；
+        # 剧烈运动时运动加速度会污染观测，此时跳过（acc_ok 已按模长判定）
+        accel_ok = d.get('acc_ok', False)
+        roll = self.kf_roll.update(d['acc_roll'], d['gx'], dt, accel_ok=accel_ok)
+        pitch = self.kf_pitch.update(d['acc_pitch'], d['gy'], dt, accel_ok=accel_ok)
+
+        # yaw：陀螺积分（已减零偏），静止时零速修正抑制漂移
+        self.yaw = wrap_180(self.yaw + d['gz'] * dt)
         if still:
+            self.kf_roll.zero_velocity_update()
+            self.kf_pitch.zero_velocity_update()
             decay = max(0.0, 1.0 - self.yaw_decay * dt)
             self.yaw = wrap_180(self.yaw * decay)
 
