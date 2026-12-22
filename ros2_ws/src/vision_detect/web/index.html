@@ -217,12 +217,12 @@ function drawGyro() {
   gctx.fillStyle = '#79c0ff'; gctx.fillText('YAW ' + cur.yaw.toFixed(1) + '°', 8, 44);
 }
 
-// 动画循环：IMU 数据 50Hz，插值系数调大让陀螺仪紧跟真实姿态
+// 动画循环：IMU 数据 100Hz，直接显示不插值——插值会引入滞后，100Hz 数据本身已足够顺滑
 function animate() {
   if (latestImu && latestImu.valid) {
-    cur.roll  = lerpAngle(cur.roll,  latestImu.roll,  0.55);
-    cur.pitch = lerpAngle(cur.pitch, latestImu.pitch, 0.55);
-    cur.yaw   = lerpAngle(cur.yaw,   latestImu.yaw,   0.55);
+    cur.roll  = latestImu.roll;
+    cur.pitch = latestImu.pitch;
+    cur.yaw   = latestImu.yaw;
   }
   spin += 0.05;
   drawGyro();
