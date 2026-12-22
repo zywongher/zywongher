@@ -25,7 +25,7 @@ USB 摄像头 --USB/UVC--> 采集节点 --ROS 2 DDS--> 推理节点 --WebSocket/
 | 端到端延迟 | 172 ms | **7 ms**（推流不等推理） |
 | 推理帧率 | 3.0 fps | 7~8 fps（独立线程异步） |
 | 单帧推理耗时 | 332 ms | 112~158 ms |
-| IMU 角度更新率 | 7.4 Hz（绑在图像帧上） | **50 Hz**（独立 `/ws/imu` 通道） |
+| IMU 角度更新率 | 7.4 Hz（绑在图像帧上） | **100 Hz**（独立 `/ws/imu` 通道，实测 124Hz） |
 | 采集帧率 | — | **20 fps**（帧间隔标准差 0.0002s） |
 | 采集画面 | — | 640×480，约 52 KB/帧，真实画面非白帧 |
 | 局域网访问 | — | HTTP 200 |
@@ -113,7 +113,7 @@ Pi 5 若用 **GPIO4/GPIO5 等其他脚** 做 I2C 才需要额外 overlay，且 o
 
 #### 3.2 angles 话题
 
-节点以 50Hz 发布 `/imu/angles`（`std_msgs/Float32MultiArray`，QoS `BEST_EFFORT + depth 1`），`data` 数组下标：
+节点以 100Hz 发布 `/imu/angles`（`std_msgs/Float32MultiArray`，QoS `BEST_EFFORT + depth 1`；MPU6050 内部采样 200Hz 过采样，滤波更稳），`data` 数组下标：
 
 ```
 [0]roll [1]pitch [2]yaw (°)  [3]gx [4]gy [5]gz (°/s)
@@ -121,7 +121,7 @@ Pi 5 若用 **GPIO4/GPIO5 等其他脚** 做 I2C 才需要额外 overlay，且 o
 [12]still(0/1)  [13]stamp(unix s)  [14]valid(0/1)
 ```
 
-`detect_node` 订阅该话题，**另开独立 WebSocket `/ws/imu` 以 50Hz 直接推送角度**——不绑在图像帧上，所以陀螺仪数值和 3D 显示的实时性 = IMU 采样率（50Hz），与图像 27fps、推理 7fps 完全无关。图像帧头仍带 `imu` 快照作为旧客户端兜底。IMU 节点不在线时前端显示"未连接"，画面与检测不受影响。重新校准（保持静止）可调用服务：
+`detect_node` 订阅该话题，**另开独立 WebSocket `/ws/imu` 以 100Hz 直接推送角度**——不绑在图像帧上，所以陀螺仪数值和 3D 显示的实时性 = IMU 采样率（100Hz），与图像 27fps、推理 7fps 完全无关。前端直接显示原始角度、不做插值（100Hz 数据本身已足够顺滑，插值反而引入滞后）。图像帧头仍带 `imu` 快照作为旧客户端兜底。IMU 节点不在线时前端显示"未连接"，画面与检测不受影响。重新校准（保持静止）可调用服务：
 
 ```bash
 ros2 service call /vision_imu/recalibrate std_srvs/srv/Empty
